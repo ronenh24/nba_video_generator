@@ -207,7 +207,7 @@ def initialize_upload(youtube, options):
         body=body,
         media_body=MediaFileUpload(
             options.file,
-            chunksize=1024 * 1024,
+            chunksize=32 * 1024 * 1024,
             resumable=True
         )
     )
