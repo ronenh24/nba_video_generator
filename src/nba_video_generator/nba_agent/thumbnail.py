@@ -7,6 +7,7 @@ Reads the same stat-row dicts that scraper.parse_boxscore() returns
 import base64
 import functools
 import io
+import math
 import os
 import unicodedata
 import urllib.request
@@ -14,7 +15,6 @@ import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 
 from .team_logo import logo_layer
-from .team_map import team_for
 
 W, H = 1280, 720
 
@@ -258,88 +258,64 @@ def make_thumbnail(
         player_name: str, team_abbr: str, row: dict, out_path: str
 ) -> str:
     player_name = _remove_accents(player_name)
-    team_name = team_for(team_abbr)
-
+    team_abbr = team_abbr.lower()
     color = _hex(TEAM_COLORS.get(team_abbr, DEFAULT_COLOR))
     img = _background(color)
     logo = logo_layer(row, W, H)
     if logo:
         img = Image.alpha_composite(img, logo)
 
-    # Headshot, bottom-aligned, centered around x=900.
     shot = _fetch_headshot(row)
     if shot:
-        new_h = 720
-        new_w = int(shot.width * new_h / shot.height)
+        scale = min(760 / shot.width, 660 / shot.height)
+        new_w = int(shot.width * scale)
+        new_h = int(shot.height * scale)
         shot = shot.resize((new_w, new_h), Image.Resampling.LANCZOS)
         layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        layer.paste(shot, (900 - new_w // 2, H - new_h))  # clip off-canvas
+        layer.paste(shot, (1300 - new_w, 650 - new_h))
         img = Image.alpha_composite(img, layer)
 
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Top-left: team pill + badge
-    pill_font = _font(34)
-    text_width = draw.textlength(team_name, font=pill_font)
-
-    padding_x = 16
-    padding_y = 12
-    pill_width = text_width + padding_x * 2
-    pill_height = 56
-
-    draw.rounded_rectangle(
-        (60, 45, 60 + pill_width, 45 + pill_height),
-        radius=14,
-        fill=color + (255,)
-    )
-
-    _text(
-        draw,
-        (60 + padding_x, 45 + padding_y),
-        team_name,
-        pill_font
-    )
-
-    _text(
-        draw,
-        (60 + pill_width + 20, 54),
-        badge_text(row),
-        _font(38),
-        fill=(255, 214, 10)
-    )
-
-    # Name
     first, last = _split_name(player_name)
+    first, last = first.upper(), last.upper()
+    first_size = min(58, max(12, 600 // max(len(first), 1)))
+    last_size = min(92, max(12, 600 // max(len(last), 1)))
+
+    draw.rectangle((0, 0, 17, H), fill=color + (255,))
+    draw.rectangle((64, 88, 155, 92), fill=color + (255,))
     _text(
-        draw, (60, 125), first.upper(), _font(56),
-        fill=(225, 225, 225), stroke=2
+        draw, (64, 112), "PLAYER HIGHLIGHTS", _font(25),
+        fill=(200, 209, 223)
     )
-    last_font = _fit_font(draw, last.upper(), 600, 150)
-    _text(draw, (56, 175), last.upper(), last_font, stroke=4)
+    _text(
+        draw, (64, 203), first, _font(first_size),
+        fill=(212, 220, 232)
+    )
+    _text(draw, (64, 275), last, _font(last_size))
+    _text(
+        draw, (64, 507), "GAME STATS", _font(21),
+        fill=(200, 209, 223)
+    )
 
-    # Stat tiles (2x2)
-    tiles = pick_stats(row)
-    tile_w, tile_h, gap = 280, 130, 20
-    x0, y0 = 60, 365
-    for i, (label, value) in enumerate(tiles):
-        x = x0 + (i % 2) * (tile_w + gap)
-        y = y0 + (i // 2) * (tile_h + gap)
-        fill = color + (235,) if i == 0 else (0, 0, 0, 170)
-        draw.rounded_rectangle((x, y, x + tile_w, y + tile_h), 20, fill=fill)
+    for i, label in enumerate(("PTS", "REB", "AST", "STL", "BLK")):
+        value = row.get(label)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            display = str(value)
+        elif isinstance(value, str) and re.fullmatch(r"\d+(?:\.\d+)?", value):
+            display = value
+        else:
+            display = "—"
+        x = 64 + i * 232
+        draw.rectangle((x, 550, x + 219, 679), fill=(16, 26, 42, 242))
+        draw.rectangle((x, 550, x + 219, 553), fill=color + (255,))
         _text(
-            draw, (x + 24, y + 92), str(value), _font(88),
-            stroke=2, anchor="ls"
+            draw, (x + 110, 565), display, _font(54),
+            anchor="ma"
         )
         _text(
-            draw, (x + 26, y + 122), label, _font(28),
-            fill=(235, 235, 235), anchor="ls"
-        )
-
-    footer = _footer(row)
-    if footer:
-        _text(
-            draw, (62, 672), footer, _font(28),
-            fill=(220, 220, 220), stroke=1
+            draw, (x + 110, 638), label, _font(20),
+            fill=(170, 187, 209), anchor="ma"
         )
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)

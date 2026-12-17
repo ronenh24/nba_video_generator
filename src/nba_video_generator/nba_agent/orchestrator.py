@@ -256,7 +256,8 @@ def run_agent(
                 threshold,
             )
 
-            picks = ollama_judge(candidates_a + candidates_b)
+            # picks = ollama_judge(candidates_a + candidates_b)
+            picks = candidates_a + candidates_b
 
             print(
                 f"  {game_label}: "
