@@ -173,6 +173,13 @@ unchanged. Put audio you are authorized to use in that folder, or pass
 `--music-folder` to the upload script to use another folder. Only one workflow
 can run at a time. To choose another port or keep the browser closed:
 
+To process claims for videos that are already uploaded without uploading them
+again, pass their YouTube IDs directly:
+
+```bash
+python -m nba_video_generator.youtube_upload_scripts.process_nba_videos --dispute-video-ids VIDEO_ID_1 VIDEO_ID_2
+```
+
 ```bash
 nba-video-generator-web --port 8766 --no-browser
 ```

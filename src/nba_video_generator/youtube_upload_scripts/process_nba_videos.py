@@ -425,12 +425,55 @@ def upload_videos(
     return len(videos)
 
 
+def process_existing_video_claims(video_ids: list[str]) -> int:
+    """Dispute claims and configure monetization for already-uploaded videos."""
+    if not video_ids:
+        raise ValueError("Provide at least one YouTube video ID.")
+    if len(set(video_ids)) != len(video_ids):
+        raise ValueError("A YouTube video ID can only be processed once.")
+    for video_id in video_ids:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise ValueError(f"Invalid YouTube video ID: {video_id}")
+
+    from nba_video_generator.youtube_upload_scripts.dispute_claim import (
+        dispute_claim,
+        enable_ads_and_submit_rating,
+        studio_session,
+    )
+
+    failures = []
+    with studio_session() as driver:
+        for video_id in video_ids:
+            print(f"\nProcessing claims and monetization for {video_id}.")
+            try:
+                print(f"Claim dispute outcome: {dispute_claim(driver, video_id)}")
+            except Exception as exc:
+                failures.append(f"{video_id} (claim dispute: {exc})")
+                print(f"Claim dispute FAILED for {video_id}: {exc}")
+
+            try:
+                print(
+                    "Monetization outcome: "
+                    f"{enable_ads_and_submit_rating(driver, video_id, timeout_seconds=30)}"
+                )
+            except Exception as exc:
+                failures.append(f"{video_id} (monetization: {exc})")
+                print(f"Monetization FAILED for {video_id}: {exc}")
+
+    if failures:
+        raise RuntimeError(
+            f"Claim-dispute step failed for {len(failures)} video(s): "
+            f"{', '.join(failures)}"
+        )
+    return len(video_ids)
+
+
 if __name__ == '__main__':
     import argparse
 
     _configure_console_encoding()
     parser = argparse.ArgumentParser(
-        description="Upload videos from a folder to YouTube."
+        description="Upload videos or process claims for existing YouTube videos."
     )
     parser.add_argument(
         "--folder",
@@ -439,8 +482,12 @@ if __name__ == '__main__':
     )
     parser.add_argument(
         "--client-secrets",
-        required=True,
         help="Google OAuth client secrets JSON file",
+    )
+    parser.add_argument(
+        "--dispute-video-ids",
+        nargs="+",
+        help="Process claims for existing video IDs without uploading them",
     )
     parser.add_argument(
         "--playlists",
@@ -472,6 +519,12 @@ if __name__ == '__main__':
     )
 
     args = parser.parse_args()
+
+    if args.dispute_video_ids:
+        process_existing_video_claims(args.dispute_video_ids)
+        raise SystemExit(0)
+    if not args.client_secrets:
+        parser.error("--client-secrets is required when uploading videos.")
 
     upload_videos(
         args.folder,
