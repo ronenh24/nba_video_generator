@@ -372,12 +372,7 @@ def upload_videos(
             studio_session,
         )
 
-        if successful_uploads == 1:
-            print(
-                "Only one video uploaded successfully; waiting 3 minutes before "
-                "processing claims and monetization."
-            )
-            time.sleep(180)
+        time.sleep(180)
 
         print("\nAll uploads finished. Processing copyright claims and monetization.")
         with studio_session() as claim_driver:

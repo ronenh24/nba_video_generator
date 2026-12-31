@@ -109,6 +109,13 @@ _PAGE = r"""<!doctype html>
     .log { background: #090c11; border: 1px solid #202a37; border-radius: 10px; color: #b9c5d4; padding: 14px; height: 285px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
     .empty { color: #627084; }
     .subtle { color: var(--muted); font-size: 12px; margin: 12px 0 0; }
+    .confirmation-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: #000a; }
+    .confirmation-backdrop[hidden] { display: none; }
+    .confirmation-dialog { width: min(460px, 100%); padding: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 20px 70px #0009; }
+    .confirmation-dialog h2 { margin-bottom: 10px; }
+    .confirmation-dialog p { color: var(--muted); margin: 0 0 20px; }
+    .confirmation-actions { display: flex; justify-content: flex-end; gap: 10px; }
+    .confirmation-actions .cancel { background: var(--panel2); border: 1px solid var(--line); }
     @media (max-width: 760px) {
       .shell { width: min(100% - 24px, 560px); padding-top: 22px; }
       header { margin-bottom: 38px; } .layout { grid-template-columns: 1fr; }
@@ -249,6 +256,16 @@ _PAGE = r"""<!doctype html>
       </aside>
     </div>
   </main>
+  <div id="channel-confirmation" class="confirmation-backdrop" hidden>
+    <section class="confirmation-dialog" role="dialog" aria-modal="true" aria-labelledby="channel-confirmation-title" aria-describedby="channel-confirmation-message">
+      <h2 id="channel-confirmation-title">Confirm YouTube channel</h2>
+      <p id="channel-confirmation-message"></p>
+      <div class="confirmation-actions">
+        <button id="channel-confirmation-cancel" class="button cancel" type="button">Cancel</button>
+        <button id="channel-confirmation-continue" class="button" type="button">Continue</button>
+      </div>
+    </section>
+  </div>
   <template id="player-template">
     <div class="player-row">
       <div><label>Player last name</label><input data-field="player" placeholder="Curry" required maxlength="80"></div>
@@ -424,6 +441,27 @@ _PAGE = r"""<!doctype html>
 
     let pollTimer;
     const channelConfirmationsHandled = new Set();
+    const channelConfirmation = document.getElementById('channel-confirmation');
+    const channelConfirmationMessage = document.getElementById('channel-confirmation-message');
+    function requestChannelConfirmation(message) {
+      channelConfirmationMessage.textContent = message;
+      channelConfirmation.hidden = false;
+      const continueButton = document.getElementById('channel-confirmation-continue');
+      const cancelButton = document.getElementById('channel-confirmation-cancel');
+      continueButton.focus();
+      return new Promise(resolve => {
+        function finish(confirmed) {
+          channelConfirmation.hidden = true;
+          continueButton.removeEventListener('click', onContinue);
+          cancelButton.removeEventListener('click', onCancel);
+          resolve(confirmed);
+        }
+        function onContinue() { finish(true); }
+        function onCancel() { finish(false); }
+        continueButton.addEventListener('click', onContinue);
+        cancelButton.addEventListener('click', onCancel);
+      });
+    }
     const logEl = document.getElementById('log');
     const infoEl = document.getElementById('job-info');
     async function refreshJob(id, form, button, status) {
@@ -435,7 +473,7 @@ _PAGE = r"""<!doctype html>
         logEl.scrollTop = logEl.scrollHeight;
         if (job.channel_confirmation_required && !channelConfirmationsHandled.has(id)) {
           channelConfirmationsHandled.add(id);
-          const confirmed = window.confirm(job.channel_confirmation_message);
+          const confirmed = await requestChannelConfirmation(job.channel_confirmation_message);
           const confirmationResponse = await fetch(`api/jobs/${id}/confirm-channel`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -666,8 +704,8 @@ def _wait_for_channel_confirmation(job_id: str) -> None:
         job["channel_confirmation_message"] = (
             "A video has uploaded. Before the first claim, switch to the YouTube "
             "channel that owns the next eligible video in the open Studio browser, "
-            "then choose OK to submit disputes automatically. Choose Cancel to "
-            "stop claim disputes."
+            "then choose Continue to submit disputes automatically. Choose Cancel "
+            "to stop claim disputes."
         )
     print(
         "Waiting for channel selection confirmation before filing the first claim."
