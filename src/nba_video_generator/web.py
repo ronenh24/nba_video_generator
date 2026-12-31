@@ -31,6 +31,7 @@ _MAX_LOG_CHARS = 100_000
 _DEFAULT_OUTPUT_DIR = os.getcwd()
 _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
+_channel_confirmation_events: dict[str, threading.Event] = {}
 _active_job_id: str | None = None
 
 
@@ -235,7 +236,8 @@ _PAGE = r"""<!doctype html>
             <div><label for="upload-playlists">Playlist IDs (optional)</label><input id="upload-playlists" name="playlists" value="PLMUQgUVnh3jw" placeholder="Comma-separated playlist IDs"></div>
           </div>
           <label class="checkbox"><input type="checkbox" name="delete_uploaded"> Delete local videos, descriptions, and thumbnails after successful uploads</label>
-          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. First-time use opens Google sign-in in your browser.</div>
+          <label class="checkbox"><input type="checkbox" name="dispute_claims" checked> After each upload, dispute actionable claims and enable Watch Page ads</label>
+          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. When enabled, a dedicated browser submits a fair-use dispute for each actionable claim, then enables Watch Page ads and submits the content rating as “None of the above.” Portrait or square videos up to 3 minutes are treated as Shorts and skip claims and monetization. Its YouTube session persists between upload runs. Before the first eligible claim, a dashboard confirmation lets you switch to the intended channel. YouTube says content ratings cannot be changed after submission; use this only when the rating is accurate.</div>
           <div class="run-row"><span class="status" id="upload-status">Ready to run</span><button class="button" type="submit">Upload videos&nbsp; →</button></div>
         </form>
       </section>
@@ -421,6 +423,7 @@ _PAGE = r"""<!doctype html>
     }));
 
     let pollTimer;
+    const channelConfirmationsHandled = new Set();
     const logEl = document.getElementById('log');
     const infoEl = document.getElementById('job-info');
     async function refreshJob(id, form, button, status) {
@@ -430,6 +433,19 @@ _PAGE = r"""<!doctype html>
         const job = await response.json();
         logEl.textContent = job.logs || 'Waiting for output…';
         logEl.scrollTop = logEl.scrollHeight;
+        if (job.channel_confirmation_required && !channelConfirmationsHandled.has(id)) {
+          channelConfirmationsHandled.add(id);
+          const confirmed = window.confirm(job.channel_confirmation_message);
+          const confirmationResponse = await fetch(`api/jobs/${id}/confirm-channel`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({confirmed})
+          });
+          const confirmationBody = await confirmationResponse.json();
+          if (!confirmationResponse.ok) {
+            throw new Error(confirmationBody.error || 'Could not confirm the YouTube channel.');
+          }
+        }
         status.className = `status ${job.status}`;
         status.textContent = job.status === 'running' ? 'Running…' : job.status === 'succeeded' ? 'Completed' : job.status === 'failed' ? 'Failed' : job.status;
         infoEl.textContent = `${job.operation_label} · ${job.started_at || 'Starting'}${job.completed_at ? ` · finished ${job.completed_at}` : ''}`;
@@ -463,6 +479,7 @@ _PAGE = r"""<!doctype html>
         payload.privacy = form.querySelector('[name="privacy"]').value;
         payload.playlists = form.querySelector('[name="playlists"]').value.split(',').map(value => value.trim()).filter(Boolean);
         payload.delete_uploaded = form.querySelector('[name="delete_uploaded"]').checked;
+        payload.dispute_claims = form.querySelector('[name="dispute_claims"]').checked;
       } else {
         payload.date = form.querySelector('[name="date"]').value;
         if (form.id === 'agent') {
@@ -616,12 +633,16 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
         delete_uploaded = payload.get("delete_uploaded", False)
         if not isinstance(delete_uploaded, bool):
             raise ValueError("Local-file deletion must be enabled or disabled.")
+        dispute_claims = payload.get("dispute_claims", False)
+        if not isinstance(dispute_claims, bool):
+            raise ValueError("Claim dispute automation must be enabled or disabled.")
         validated.update({
             "folder": str(video_folder),
             "client_secrets": str(secrets_file),
             "privacy": privacy,
             "playlists": playlists,
             "delete_uploaded": delete_uploaded,
+            "dispute_claims": dispute_claims,
         })
     if operation in {"pipeline", "agent", "shorts"}:
         output_dir = payload.get("output_dir", _DEFAULT_OUTPUT_DIR)
@@ -635,6 +656,35 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
             raise ValueError("The selected video output path is not a folder.")
         validated["output_dir"] = str(output_path)
     return validated
+
+
+def _wait_for_channel_confirmation(job_id: str) -> None:
+    event = _channel_confirmation_events[job_id]
+    with _jobs_lock:
+        job = _jobs[job_id]
+        job["channel_confirmation_required"] = True
+        job["channel_confirmation_message"] = (
+            "A video has uploaded. Before the first claim, switch to the YouTube "
+            "channel that owns the next eligible video in the open Studio browser, "
+            "then choose OK to submit disputes automatically. Choose Cancel to "
+            "stop claim disputes."
+        )
+    print(
+        "Waiting for channel selection confirmation before filing the first claim."
+    )
+    if not event.wait(timeout=900):
+        with _jobs_lock:
+            job["channel_confirmation_required"] = False
+            job["channel_confirmation_message"] = None
+        raise TimeoutError("Timed out waiting for YouTube channel confirmation.")
+
+    with _jobs_lock:
+        confirmed = _jobs[job_id].pop("channel_confirmation_answer", False)
+        _jobs[job_id]["channel_confirmation_required"] = False
+        _jobs[job_id]["channel_confirmation_message"] = None
+    if not confirmed:
+        raise RuntimeError("Claim disputes were cancelled before the first submission.")
+    print("Channel selection confirmed; automatic claim disputes will continue.")
 
 
 class _JobLogWriter:
@@ -711,7 +761,9 @@ def _run_job(job_id: str, payload: dict[str, Any]) -> None:
                     payload["playlists"],
                     payload["privacy"],
                     payload["delete_uploaded"],
-                    ffmpeg_path=payload["ffmpeg_path"],
+                    ffmpeg_path=payload.get("ffmpeg_path"),
+                    dispute_claims=payload["dispute_claims"],
+                    before_first_dispute=lambda: _wait_for_channel_confirmation(job_id),
                 )
             print(f"\nWorkflow completed. Result: {result!r}")
         status = "succeeded"
@@ -726,6 +778,9 @@ def _run_job(job_id: str, payload: dict[str, Any]) -> None:
             job = _jobs[job_id]
             job["status"] = status
             job["completed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            job["channel_confirmation_required"] = False
+            job["channel_confirmation_message"] = None
+            _channel_confirmation_events.pop(job_id, None)
             _active_job_id = None
 
 
@@ -810,7 +865,42 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._is_local_request(require_origin=True):
             self._send_json(403, {"error": "Requests must originate from the local dashboard."})
             return
-        if urlparse(self.path).path == "/api/select-path":
+        request_path = urlparse(self.path).path
+        confirmation_match = re.fullmatch(
+            r"/api/jobs/([0-9a-f-]{36})/confirm-channel",
+            request_path,
+        )
+        if confirmation_match:
+            job_id = confirmation_match.group(1)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError("Invalid channel confirmation request.")
+                payload = json.loads(self.rfile.read(length))
+                confirmed = payload.get("confirmed") if isinstance(payload, dict) else None
+                if not isinstance(confirmed, bool):
+                    raise ValueError("Channel confirmation must be true or false.")
+            except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+
+            with _jobs_lock:
+                job = _jobs.get(job_id)
+                event = _channel_confirmation_events.get(job_id)
+                if (
+                    job is None
+                    or event is None
+                    or job["status"] != "running"
+                    or not job["channel_confirmation_required"]
+                ):
+                    self._send_json(409, {"error": "No channel confirmation is pending."})
+                    return
+                job["channel_confirmation_answer"] = confirmed
+                event.set()
+            self._send_json(200, {"confirmed": confirmed})
+            return
+
+        if request_path == "/api/select-path":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 1024:
@@ -891,6 +981,8 @@ class _Handler(BaseHTTPRequestHandler):
             "logs": "",
             "error": None,
             "result": None,
+            "channel_confirmation_required": False,
+            "channel_confirmation_message": None,
         }
         with _jobs_lock:
             if _active_job_id is not None:
@@ -898,6 +990,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             _active_job_id = job_id
             _jobs[job_id] = job
+            _channel_confirmation_events[job_id] = threading.Event()
 
         thread = threading.Thread(
             target=_run_job,

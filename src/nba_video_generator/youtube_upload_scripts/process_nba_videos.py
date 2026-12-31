@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import math
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 
 # upload_videos.py exit code: video uploaded, thumbnail didn't.
@@ -95,6 +97,26 @@ def _media_duration(ffprobe: Path, media_file: Path) -> float:
     if not math.isfinite(duration) or duration <= 0:
         raise RuntimeError(f"Invalid video duration for {media_file}: {duration}")
     return duration
+
+
+def _is_short_format(ffprobe: Path, media_file: Path) -> bool:
+    result = subprocess.run(
+        [
+            str(ffprobe), "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0",
+            str(media_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    try:
+        width, height = (int(value) for value in result.stdout.strip().split("x"))
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Could not determine video dimensions: {media_file}"
+        ) from exc
+    return height >= width and _media_duration(ffprobe, media_file) <= 180
 
 
 def _silent_intervals(
@@ -200,6 +222,8 @@ def upload_videos(
     delete_uploaded: bool = False,
     music_directory: str | None = None,
     ffmpeg_path: str | None = None,
+    dispute_claims: bool = False,
+    before_first_dispute: Callable[[], None] | None = None,
 ) -> int:
     """Upload MP4s from a folder, with optional descriptions and thumbnails."""
     _configure_console_encoding()
@@ -236,6 +260,10 @@ def upload_videos(
     )
     if not videos:
         raise FileNotFoundError(f"No MP4 videos found in {video_dir}.")
+    short_videos = {
+        video: _is_short_format(ffprobe, video)
+        for video in videos
+    }
 
     secrets_key = hashlib.sha256(
         str(secrets_path).casefold().encode("utf-8")
@@ -247,75 +275,126 @@ def upload_videos(
     thumbnail_dir = video_dir # / "thumbnails"
     playlist_ids = ["PLMUQgUVnh3jw"] if playlists is None else playlists
     failures = []
+    channel_confirmed = False
+    claim_submissions_enabled = dispute_claims
 
-    print(f"Found {len(videos)} MP4 video(s).")
-    for number, video in enumerate(videos, 1):
-        print(f"\n{'=' * 60}\nUploading {number}/{len(videos)}\nFile: {video.name}\n{'=' * 60}")
-        description_file = video.with_name(f"{video.stem} description.txt")
-        description = ""
-        if description_file.is_file():
-            description = description_file.read_text(encoding="utf-8")
-        description = "#nba\n\n" + description
-        thumbnail = thumbnail_dir / f"{video.stem}.jpg"
-
-        temporary_video = _add_music_to_silent_parts(
-            video, music_files, ffmpeg, ffprobe
+    if dispute_claims and any(not is_short for is_short in short_videos.values()):
+        from nba_video_generator.youtube_upload_scripts.dispute_claim import (
+            dispute_claim,
+            studio_session,
         )
-        upload_file = temporary_video or video
-        command = [
-            sys.executable,
-            str(upload_script),
-            "--file", str(upload_file),
-            "--client-secrets", str(secrets_path),
-            "--token-file", str(token_file),
-            "--title", video.stem,
-            "--description", description,
-            "--keywords", "nba",
-            "--privacyStatus", privacy_status,
-        ]
-        if playlist_ids:
-            command.extend(["--playlists", *playlist_ids])
-        if thumbnail.is_file():
-            command.extend(["--thumbnail", str(thumbnail)])
-            print(f"Thumbnail: {thumbnail.name}")
-        else:
-            print("Thumbnail: none found")
 
-        environment = os.environ.copy()
-        environment["PYTHONIOENCODING"] = "utf-8"
-        try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=environment,
-                check=False,
+        claim_session = studio_session()
+    else:
+        claim_session = nullcontext(None)
+
+    with claim_session as claim_driver:
+        print(f"Found {len(videos)} MP4 video(s).")
+        for number, video in enumerate(videos, 1):
+            print(f"\n{'=' * 60}\nUploading {number}/{len(videos)}\nFile: {video.name}\n{'=' * 60}")
+            description_file = video.with_name(f"{video.stem} description.txt")
+            description = ""
+            if description_file.is_file():
+                description = description_file.read_text(encoding="utf-8")
+            description = "#nba\n\n" + description
+            thumbnail = thumbnail_dir / f"{video.stem}.jpg"
+
+            temporary_video = _add_music_to_silent_parts(
+                video, music_files, ffmpeg, ffprobe
             )
-        finally:
-            if temporary_video is not None:
-                temporary_video.unlink(missing_ok=True)
-        if result.stdout:
-            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-        if result.stderr:
-            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
+            upload_file = temporary_video or video
+            command = [
+                sys.executable,
+                str(upload_script),
+                "--file", str(upload_file),
+                "--client-secrets", str(secrets_path),
+                "--token-file", str(token_file),
+                "--title", video.stem,
+                "--description", description,
+                "--keywords", "nba",
+                "--privacyStatus", privacy_status,
+            ]
+            if playlist_ids:
+                command.extend(["--playlists", *playlist_ids])
+            if thumbnail.is_file():
+                command.extend(["--thumbnail", str(thumbnail)])
+                print(f"Thumbnail: {thumbnail.name}")
+            else:
+                print("Thumbnail: none found")
 
-        if result.returncode in (0, EXIT_THUMBNAIL_FAILED):
-            print(f"Upload completed: {video.name}")
-            if result.returncode == EXIT_THUMBNAIL_FAILED:
-                print("Thumbnail was not set; local files were kept.")
-            elif delete_uploaded:
-                video.unlink()
-                description_file.unlink(missing_ok=True)
-                thumbnail.unlink(missing_ok=True)
-        else:
-            failures.append(video.name)
-            print(f"Upload FAILED: {video.name}; continuing to next video.")
+            environment = os.environ.copy()
+            environment["PYTHONIOENCODING"] = "utf-8"
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=environment,
+                    check=False,
+                )
+            finally:
+                if temporary_video is not None:
+                    temporary_video.unlink(missing_ok=True)
+            if result.stdout:
+                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+            if result.stderr:
+                print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
+
+            if result.returncode in (0, EXIT_THUMBNAIL_FAILED):
+                print(f"Upload completed: {video.name}")
+                if claim_submissions_enabled and short_videos[video]:
+                    print(
+                        f"Skipping copyright claims and monetization for Short: "
+                        f"{video.name}"
+                    )
+                elif claim_submissions_enabled:
+                    video_id_match = re.search(
+                        r"^Video ID:\s*(\S+)\s*$",
+                        (result.stdout or ""),
+                        re.MULTILINE,
+                    )
+                    if video_id_match:
+                        video_id = video_id_match.group(1)
+                        print(f"Checking for claims on uploaded video {video_id}.")
+                        if before_first_dispute is not None and not channel_confirmed:
+                            try:
+                                before_first_dispute()
+                                channel_confirmed = True
+                            except Exception as exc:
+                                claim_submissions_enabled = False
+                                failures.append(
+                                    f"{video.name} (channel confirmation: {exc})"
+                                )
+                                print(
+                                    "Channel was not confirmed; skipping remaining "
+                                    "claim submissions."
+                                )
+                        if claim_submissions_enabled:
+                            try:
+                                outcome = dispute_claim(claim_driver, video_id)
+                                print(f"Claim dispute outcome: {outcome}")
+                            except Exception as exc:
+                                failures.append(f"{video.name} (claim dispute: {exc})")
+                                print(f"Claim dispute FAILED for {video.name}: {exc}")
+                    else:
+                        failures.append(f"{video.name} (missing uploaded video ID)")
+                        print("Could not determine the uploaded video ID.")
+                if result.returncode == EXIT_THUMBNAIL_FAILED:
+                    print("Thumbnail was not set; local files were kept.")
+                elif delete_uploaded:
+                    video.unlink()
+                    description_file.unlink(missing_ok=True)
+                    thumbnail.unlink(missing_ok=True)
+            else:
+                failures.append(video.name)
+                print(f"Upload FAILED: {video.name}; continuing to next video.")
 
     if failures:
         raise RuntimeError(
-            f"Upload failed for {len(failures)} video(s): {', '.join(failures)}"
+            f"Upload or claim-dispute step failed for {len(failures)} video(s): "
+            f"{', '.join(failures)}"
         )
     print(f"\nAll {len(videos)} video(s) uploaded successfully.")
     return len(videos)
@@ -357,6 +436,11 @@ if __name__ == '__main__':
         help="Delete videos and descriptions after a successful upload",
     )
     parser.add_argument(
+        "--dispute-claims",
+        action="store_true",
+        help="Automatically submit fair-use disputes for copyright claims",
+    )
+    parser.add_argument(
         "--music-folder",
         default=str(DEFAULT_MUSIC_DIRECTORY),
         help="Folder of licensed audio tracks used in silent video sections",
@@ -371,4 +455,5 @@ if __name__ == '__main__':
         args.privacy,
         args.delete_uploaded,
         args.music_folder,
+        dispute_claims=args.dispute_claims,
     )
