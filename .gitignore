@@ -11,4 +11,3 @@ src/nba_video_generator/ffmpeg-9.0.2-essentials_build/
 *.json
 *.mkv
 src/nba_video_generator/archive/
-src/nba_video_generator/youtube_upload_scripts/dispute_claim.py

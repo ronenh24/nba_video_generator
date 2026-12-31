@@ -160,7 +160,13 @@ that game clock. Jobs run in the background and stream their output to the
 activity panel. The YouTube upload workflow lets you select a video folder and
 Google `client_secrets.json` using local file pickers. Uploads default to
 private, preserve local files, and use a saved OAuth token under your home
-directory. Before upload, a random track from
+directory. The upload form includes an enabled-by-default option to dispute
+actionable copyright claims. When selected, all videos upload first; the
+dashboard then opens a dedicated Chrome profile and asks you to confirm the
+YouTube channel before processing each eligible video's claim and monetization.
+Shorts skip claims and monetization. Only dispute claims when you have a
+good-faith legal basis to do so. If only one video uploads successfully,
+claim processing waits three minutes. Before upload, a random track from
 `~/Videos/nba_videos/music` is mixed at 20% volume into detected silent
 sections (at least 0.5 seconds below -50 dB); the source video remains
 unchanged. Put audio you are authorized to use in that folder, or pass

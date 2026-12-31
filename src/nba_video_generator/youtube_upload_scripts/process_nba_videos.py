@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import hashlib
 import math
 import os
@@ -12,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -277,119 +277,144 @@ def upload_videos(
     failures = []
     channel_confirmed = False
     claim_submissions_enabled = dispute_claims
+    successful_uploads = 0
+    uploaded_videos_for_claims: list[tuple[Path, str]] = []
 
-    if dispute_claims and any(not is_short for is_short in short_videos.values()):
-        from nba_video_generator.youtube_upload_scripts.dispute_claim import (
-            dispute_claim,
-            studio_session,
+    print(f"Found {len(videos)} MP4 video(s).")
+    for number, video in enumerate(videos, 1):
+        print(f"\n{'=' * 60}\nUploading {number}/{len(videos)}\nFile: {video.name}\n{'=' * 60}")
+        description_file = video.with_name(f"{video.stem} description.txt")
+        description = ""
+        if description_file.is_file():
+            description = description_file.read_text(encoding="utf-8")
+        description = "#nba\n\n" + description
+        thumbnail = thumbnail_dir / f"{video.stem}.jpg"
+
+        temporary_video = _add_music_to_silent_parts(
+            video, music_files, ffmpeg, ffprobe
         )
+        upload_file = temporary_video or video
+        command = [
+            sys.executable,
+            str(upload_script),
+            "--file", str(upload_file),
+            "--client-secrets", str(secrets_path),
+            "--token-file", str(token_file),
+            "--title", video.stem,
+            "--description", description,
+            "--keywords", "nba",
+            "--privacyStatus", privacy_status,
+        ]
+        if playlist_ids:
+            command.extend(["--playlists", *playlist_ids])
+        if thumbnail.is_file():
+            command.extend(["--thumbnail", str(thumbnail)])
+            print(f"Thumbnail: {thumbnail.name}")
+        else:
+            print("Thumbnail: none found")
 
-        claim_session = studio_session()
-    else:
-        claim_session = nullcontext(None)
-
-    with claim_session as claim_driver:
-        print(f"Found {len(videos)} MP4 video(s).")
-        for number, video in enumerate(videos, 1):
-            print(f"\n{'=' * 60}\nUploading {number}/{len(videos)}\nFile: {video.name}\n{'=' * 60}")
-            description_file = video.with_name(f"{video.stem} description.txt")
-            description = ""
-            if description_file.is_file():
-                description = description_file.read_text(encoding="utf-8")
-            description = "#nba\n\n" + description
-            thumbnail = thumbnail_dir / f"{video.stem}.jpg"
-
-            temporary_video = _add_music_to_silent_parts(
-                video, music_files, ffmpeg, ffprobe
+        environment = os.environ.copy()
+        environment["PYTHONIOENCODING"] = "utf-8"
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=environment,
+                check=False,
             )
-            upload_file = temporary_video or video
-            command = [
-                sys.executable,
-                str(upload_script),
-                "--file", str(upload_file),
-                "--client-secrets", str(secrets_path),
-                "--token-file", str(token_file),
-                "--title", video.stem,
-                "--description", description,
-                "--keywords", "nba",
-                "--privacyStatus", privacy_status,
-            ]
-            if playlist_ids:
-                command.extend(["--playlists", *playlist_ids])
-            if thumbnail.is_file():
-                command.extend(["--thumbnail", str(thumbnail)])
-                print(f"Thumbnail: {thumbnail.name}")
-            else:
-                print("Thumbnail: none found")
+        finally:
+            if temporary_video is not None:
+                temporary_video.unlink(missing_ok=True)
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        if result.stderr:
+            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
 
-            environment = os.environ.copy()
-            environment["PYTHONIOENCODING"] = "utf-8"
-            try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=environment,
-                    check=False,
-                )
-            finally:
-                if temporary_video is not None:
-                    temporary_video.unlink(missing_ok=True)
-            if result.stdout:
-                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-            if result.stderr:
-                print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
-
-            if result.returncode in (0, EXIT_THUMBNAIL_FAILED):
-                print(f"Upload completed: {video.name}")
-                if claim_submissions_enabled and short_videos[video]:
+        if result.returncode in (0, EXIT_THUMBNAIL_FAILED):
+            successful_uploads += 1
+            print(f"Upload completed: {video.name}")
+            if claim_submissions_enabled:
+                if short_videos[video]:
                     print(
                         f"Skipping copyright claims and monetization for Short: "
                         f"{video.name}"
                     )
-                elif claim_submissions_enabled:
+                else:
                     video_id_match = re.search(
                         r"^Video ID:\s*(\S+)\s*$",
                         (result.stdout or ""),
                         re.MULTILINE,
                     )
                     if video_id_match:
-                        video_id = video_id_match.group(1)
-                        print(f"Checking for claims on uploaded video {video_id}.")
-                        if before_first_dispute is not None and not channel_confirmed:
-                            try:
-                                before_first_dispute()
-                                channel_confirmed = True
-                            except Exception as exc:
-                                claim_submissions_enabled = False
-                                failures.append(
-                                    f"{video.name} (channel confirmation: {exc})"
-                                )
-                                print(
-                                    "Channel was not confirmed; skipping remaining "
-                                    "claim submissions."
-                                )
-                        if claim_submissions_enabled:
-                            try:
-                                outcome = dispute_claim(claim_driver, video_id)
-                                print(f"Claim dispute outcome: {outcome}")
-                            except Exception as exc:
-                                failures.append(f"{video.name} (claim dispute: {exc})")
-                                print(f"Claim dispute FAILED for {video.name}: {exc}")
+                        uploaded_videos_for_claims.append(
+                            (video, video_id_match.group(1))
+                        )
                     else:
                         failures.append(f"{video.name} (missing uploaded video ID)")
                         print("Could not determine the uploaded video ID.")
-                if result.returncode == EXIT_THUMBNAIL_FAILED:
-                    print("Thumbnail was not set; local files were kept.")
-                elif delete_uploaded:
-                    video.unlink()
-                    description_file.unlink(missing_ok=True)
-                    thumbnail.unlink(missing_ok=True)
-            else:
-                failures.append(video.name)
-                print(f"Upload FAILED: {video.name}; continuing to next video.")
+            if result.returncode == EXIT_THUMBNAIL_FAILED:
+                print("Thumbnail was not set; local files were kept.")
+            elif delete_uploaded:
+                video.unlink()
+                description_file.unlink(missing_ok=True)
+                thumbnail.unlink(missing_ok=True)
+        else:
+            failures.append(video.name)
+            print(f"Upload FAILED: {video.name}; continuing to next video.")
+
+    if claim_submissions_enabled and uploaded_videos_for_claims:
+        from nba_video_generator.youtube_upload_scripts.dispute_claim import (
+            dispute_claim,
+            enable_ads_and_submit_rating,
+            studio_session,
+        )
+
+        if successful_uploads == 1:
+            print(
+                "Only one video uploaded successfully; waiting 3 minutes before "
+                "processing claims and monetization."
+            )
+            time.sleep(180)
+
+        print("\nAll uploads finished. Processing copyright claims and monetization.")
+        with studio_session() as claim_driver:
+            for video, video_id in uploaded_videos_for_claims:
+                print(f"\nProcessing claims and monetization: {video.name}")
+                if before_first_dispute is not None and not channel_confirmed:
+                    try:
+                        before_first_dispute()
+                        channel_confirmed = True
+                    except Exception as exc:
+                        claim_submissions_enabled = False
+                        failures.append(
+                            f"{video.name} (channel confirmation: {exc})"
+                        )
+                        print(
+                            "Channel was not confirmed; skipping remaining "
+                            "claim and monetization steps."
+                        )
+                        break
+
+                try:
+                    outcome = dispute_claim(claim_driver, video_id)
+                    print(f"Claim dispute outcome: {outcome}")
+                except Exception as exc:
+                    failures.append(f"{video.name} (claim dispute: {exc})")
+                    print(f"Claim dispute FAILED for {video.name}: {exc}")
+
+                try:
+                    outcome = enable_ads_and_submit_rating(
+                        claim_driver,
+                        video_id,
+                        timeout_seconds=30,
+                    )
+                    print(f"Monetization outcome: {outcome}")
+                except Exception as exc:
+                    failures.append(f"{video.name} (monetization: {exc})")
+                    print(f"Monetization FAILED for {video.name}: {exc}")
 
     if failures:
         raise RuntimeError(
