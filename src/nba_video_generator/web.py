@@ -710,6 +710,8 @@ def _wait_for_channel_confirmation(
     event = _channel_confirmation_events[job_id]
     with _jobs_lock:
         job = _jobs[job_id]
+        event.clear()
+        job.pop("channel_confirmation_answer", None)
         job["channel_confirmation_required"] = True
         if for_collaborator_invites:
             job["channel_confirmation_message"] = (
@@ -738,6 +740,7 @@ def _wait_for_channel_confirmation(
 
     with _jobs_lock:
         confirmed = _jobs[job_id].pop("channel_confirmation_answer", False)
+        event.clear()
         _jobs[job_id]["channel_confirmation_required"] = False
         _jobs[job_id]["channel_confirmation_message"] = None
     if not confirmed:
