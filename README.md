@@ -166,11 +166,11 @@ actionable copyright claims and an opt-in to invite
 first; the dashboard then opens a dedicated Chrome profile and asks you to
 confirm the YouTube channel before processing claims and monetization. If
 collaborator invites are enabled, it creates and saves invite links after claim
-processing, then asks you to switch Studio to the invited channel once before
-accepting each invite by video. Analytics viewing remains off by default. Shorts
-skip claims and monetization. Only dispute claims when you have a good-faith legal basis to
-do so. If only one video uploads successfully, claim processing waits three
-minutes. Before upload, a random track from
+processing, then automatically switches Studio to
+`NBA Full Play Highlights` and accepts each invite by video. Analytics viewing
+remains off by default. Shorts skip claims and monetization. Only dispute claims
+when you have a good-faith legal basis to do so. If only one video uploads
+successfully, claim processing waits three minutes. Before upload, a random track from
 `~/Videos/nba_videos/music` is mixed at 20% volume into detected silent
 sections (at least 0.5 seconds below -50 dB); the source video remains
 unchanged. Put audio you are authorized to use in that folder, or pass

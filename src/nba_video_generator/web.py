@@ -246,7 +246,7 @@ _PAGE = r"""<!doctype html>
           <label class="checkbox"><input type="checkbox" name="delete_uploaded"> Delete local videos, descriptions, and thumbnails after successful uploads</label>
           <label class="checkbox"><input type="checkbox" name="dispute_claims" checked> After all uploads, dispute actionable claims and enable Watch Page ads</label>
           <label class="checkbox"><input type="checkbox" name="invite_collaborators"> Invite @NBAFullPlayHighlights to collaborate on successfully uploaded videos</label>
-          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. When enabled, all videos upload first; a dedicated browser then processes each eligible video by submitting a fair-use dispute for actionable claims and enabling Watch Page ads with the content rating “None of the above.” If exactly one video uploads successfully, claim processing waits 3 minutes. Portrait or square videos up to 3 minutes are treated as Shorts and skip claims and monetization. If collaborator invites are enabled, invitation links are created for every successfully uploaded video, then the dashboard asks you to switch Studio to @NBAFullPlayHighlights before accepting them. Analytics viewing remains off by default. The YouTube session persists between upload runs. Before processing claims or accepting invites, a dashboard confirmation lets you switch to the intended channel. Only dispute claims when you have a good-faith legal basis. YouTube says content ratings cannot be changed after submission; use this only when the rating is accurate.</div>
+          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. When enabled, all videos upload first; a dedicated browser then processes each eligible video by submitting a fair-use dispute for actionable claims and enabling Watch Page ads with the content rating “None of the above.” If exactly one video uploads successfully, claim processing waits 3 minutes. Portrait or square videos up to 3 minutes are treated as Shorts and skip claims and monetization. If collaborator invites are enabled, invitation links are created and saved for every successfully uploaded video; Studio then switches to @NBAFullPlayHighlights and accepts each invite automatically. Analytics viewing remains off by default. The YouTube session persists between upload runs. Before processing claims, a dashboard confirmation lets you switch to the channel that owns the video. Only dispute claims when you have a good-faith legal basis. YouTube says content ratings cannot be changed after submission; use this only when the rating is accurate.</div>
           <div class="run-row"><span class="status" id="upload-status">Ready to run</span><button class="button" type="submit">Upload videos&nbsp; →</button></div>
         </form>
       </section>
@@ -703,35 +703,20 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
     return validated
 
 
-def _wait_for_channel_confirmation(
-    job_id: str,
-    for_collaborator_invites: bool = False,
-) -> None:
+def _wait_for_channel_confirmation(job_id: str) -> None:
     event = _channel_confirmation_events[job_id]
     with _jobs_lock:
         job = _jobs[job_id]
         event.clear()
         job.pop("channel_confirmation_answer", None)
         job["channel_confirmation_required"] = True
-        if for_collaborator_invites:
-            job["channel_confirmation_message"] = (
-                "All collaborator invite links were created and saved. Switch the "
-                "open Studio browser to NBA Full Play Highlights, then choose "
-                "Continue to accept the invites. Choose Cancel to leave them pending."
-            )
-        else:
-            job["channel_confirmation_message"] = (
-                "A video has uploaded. Before the first claim, switch to the YouTube "
-                "channel that owns the next eligible video in the open Studio browser, "
-                "then choose Continue to submit disputes automatically. Choose Cancel "
-                "to stop claim disputes."
-            )
-    if for_collaborator_invites:
-        print("Waiting for channel confirmation before accepting collaborator invites.")
-    else:
-        print(
-            "Waiting for channel selection confirmation before filing the first claim."
+        job["channel_confirmation_message"] = (
+            "A video has uploaded. Before the first claim, switch to the YouTube "
+            "channel that owns the next eligible video in the open Studio browser, "
+            "then choose Continue to submit disputes automatically. Choose Cancel "
+            "to stop claim disputes."
         )
+    print("Waiting for channel selection confirmation before filing the first claim.")
     event.wait()
 
     with _jobs_lock:
@@ -740,24 +725,8 @@ def _wait_for_channel_confirmation(
         _jobs[job_id]["channel_confirmation_required"] = False
         _jobs[job_id]["channel_confirmation_message"] = None
     if not confirmed:
-        if for_collaborator_invites:
-            raise RuntimeError(
-                "Collaborator invites were cancelled before acceptance."
-            )
         raise RuntimeError("Claim disputes were cancelled before the first submission.")
-    if for_collaborator_invites:
-        print("Invited channel confirmed; collaborator invites will be accepted.")
-    else:
-        print("Channel selection confirmed; automatic claim disputes will continue.")
-
-
-def _wait_for_collaborator_acceptance(
-    job_id: str,
-    invites: list[dict[str, str]],
-) -> None:
-    with _jobs_lock:
-        _jobs[job_id]["result"] = invites
-    _wait_for_channel_confirmation(job_id, for_collaborator_invites=True)
+    print("Channel selection confirmed; automatic claim disputes will continue.")
 
 
 class _JobLogWriter:
@@ -838,10 +807,6 @@ def _run_job(job_id: str, payload: dict[str, Any]) -> None:
                     dispute_claims=payload["dispute_claims"],
                     before_first_dispute=lambda: _wait_for_channel_confirmation(job_id),
                     invite_collaborators=payload["invite_collaborators"],
-                    before_collaborator_accept=lambda invites: _wait_for_collaborator_acceptance(
-                        job_id,
-                        invites,
-                    ),
                 )
             print(f"\nWorkflow completed. Result: {result!r}")
         status = "succeeded"

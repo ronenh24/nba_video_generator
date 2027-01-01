@@ -4,7 +4,6 @@ import re
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from selenium import webdriver
@@ -210,10 +209,9 @@ def _accept_collaborator_invite(
 def invite_collaborators(
     driver: webdriver.Chrome,
     video_ids: list[str],
-    before_accept: Callable[[list[dict[str, str]]], None],
     timeout_seconds: int = 30,
 ) -> list[dict[str, str]]:
-    """Create collaborator invite links, pause for a channel switch, then accept."""
+    """Create collaborator invites, switch to the recipient channel, and accept."""
     if not video_ids:
         raise ValueError("Provide at least one YouTube video ID.")
     if len(set(video_ids)) != len(video_ids):
@@ -247,11 +245,23 @@ def invite_collaborators(
             "channel. " + "; ".join(failures)
         )
 
-    print(
-        f"Created and saved {len(invites)} invite link(s). "
-        "Switch Studio to the invited channel before continuing."
+    recipient_channel_ids = {invite["recipient_channel_id"] for invite in invites}
+    if len(recipient_channel_ids) != 1:
+        raise RuntimeError(
+            "Collaborator invites point to different recipient channels; "
+            "staying on the owner channel."
+        )
+    recipient_channel_id = recipient_channel_ids.pop()
+    print(f"Created and saved {len(invites)} invite link(s).")
+    driver.get(f"https://studio.youtube.com/channel/{recipient_channel_id}")
+    WebDriverWait(driver, timeout_seconds).until(
+        lambda current: (
+            f"/channel/{recipient_channel_id}" in current.current_url
+            and "Channel dashboard"
+            in current.find_element(By.TAG_NAME, "body").text
+        )
     )
-    before_accept(invites)
+    print(f"Switched Studio to recipient channel {recipient_channel_id}.")
 
     # The copied URL is shared by the channel pair; v selects the matching invite.
     for invite in invites:

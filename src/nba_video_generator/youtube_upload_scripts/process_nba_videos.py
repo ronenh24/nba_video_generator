@@ -225,14 +225,9 @@ def upload_videos(
     dispute_claims: bool = False,
     before_first_dispute: Callable[[], None] | None = None,
     invite_collaborators: bool = False,
-    before_collaborator_accept: Callable[[list[dict[str, str]]], None] | None = None,
 ) -> int:
     """Upload MP4s from a folder, with optional descriptions and thumbnails."""
     _configure_console_encoding()
-    if invite_collaborators and before_collaborator_accept is None:
-        raise ValueError(
-            "A channel-confirmation callback is required when inviting collaborators."
-        )
     video_dir = Path(video_directory).expanduser().resolve(strict=True)
     secrets_path = Path(client_secrets_file).expanduser().resolve(strict=True)
     if not video_dir.is_dir():
@@ -440,15 +435,10 @@ def upload_videos(
 
         print("\nCreating collaborator invites for successfully uploaded videos.")
         try:
-            if before_collaborator_accept is None:
-                raise ValueError(
-                    "A channel-confirmation callback is required when inviting collaborators."
-                )
             with studio_session() as invite_driver:
                 create_collaborator_invites(
                     invite_driver,
                     uploaded_video_ids_for_invites,
-                    before_accept=before_collaborator_accept,
                 )
         except Exception as exc:
             failures.append(f"collaborator invites: {exc}")
