@@ -732,11 +732,7 @@ def _wait_for_channel_confirmation(
         print(
             "Waiting for channel selection confirmation before filing the first claim."
         )
-    if not event.wait(timeout=900):
-        with _jobs_lock:
-            job["channel_confirmation_required"] = False
-            job["channel_confirmation_message"] = None
-        raise TimeoutError("Timed out waiting for YouTube channel confirmation.")
+    event.wait()
 
     with _jobs_lock:
         confirmed = _jobs[job_id].pop("channel_confirmation_answer", False)
