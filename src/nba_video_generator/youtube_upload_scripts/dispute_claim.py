@@ -1,8 +1,11 @@
 """Browser automation for disputing YouTube Content ID claims."""
 
 import re
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from selenium import webdriver
 from selenium.common.exceptions import NoSuchElementException, TimeoutException
@@ -18,6 +21,11 @@ _AGREEMENT_LABELS = (
     "My video does not infringe the claimed copyright",
     "I understand that the claimant will be able to review my video",
     "I understand that filing fraudulent disputes may result in termination",
+)
+_COLLABORATOR_HANDLE = "@NBAFullPlayHighlights"
+_COLLABORATOR_LINK_PATTERN = re.compile(
+    r"https://studio\.youtube\.com/channel/([A-Za-z0-9_-]+)/collaboration/"
+    r"([A-Za-z0-9_-]+)(?:\?[^\s\"<>]*)?"
 )
 
 
@@ -37,6 +45,231 @@ def studio_session():
         yield driver
     finally:
         driver.quit()
+
+
+def _visible_elements(driver, xpath: str):
+    return [
+        element
+        for element in driver.find_elements(By.XPATH, xpath)
+        if element.is_displayed()
+    ]
+
+
+def _invite_link_for_video(
+    driver: webdriver.Chrome,
+    video_id: str,
+    timeout_seconds: int,
+) -> dict[str, str]:
+    wait = WebDriverWait(driver, timeout_seconds)
+    driver.get(f"https://studio.youtube.com/video/{video_id}/edit")
+    wait.until(
+        lambda current: (
+            f"/video/{video_id}/edit" in current.current_url
+            and "Video details" in current.page_source
+        )
+    )
+
+    invite_xpath = "//button[normalize-space(.)='Invite a collaborator']"
+    if not _visible_elements(driver, invite_xpath):
+        wait.until(
+            EC.element_to_be_clickable(
+                (By.XPATH, "//button[normalize-space(.)='Show more']")
+            )
+        ).click()
+    wait.until(EC.element_to_be_clickable((By.XPATH, invite_xpath))).click()
+
+    search = wait.until(
+        EC.element_to_be_clickable(
+            (By.XPATH, "//input[@aria-label='Search for a channel']")
+        )
+    )
+    search.clear()
+    search.send_keys(_COLLABORATOR_HANDLE.lstrip("@"))
+
+    def matching_channel_option(current):
+        options = _visible_elements(current, "//*[@role='option']")
+        return next(
+            (
+                option
+                for option in options
+                if _COLLABORATOR_HANDLE.casefold() in option.text.casefold()
+            ),
+            False,
+        )
+
+    wait.until(matching_channel_option).click()
+    create_link = wait.until(
+        EC.element_to_be_clickable(
+            (By.XPATH, "//button[normalize-space(.)='Create link']")
+        )
+    )
+    create_link.click()
+
+    def invite_url_visible(current):
+        match = _COLLABORATOR_LINK_PATTERN.search(
+            current.find_element(By.TAG_NAME, "body").text
+        )
+        return match
+
+    match = wait.until(invite_url_visible)
+    invite_url = match.group(0)
+    recipient_channel_id = match.group(1)
+
+    copy_buttons = _visible_elements(
+        driver,
+        "//ytcp-video-collaborator-invite-link-dialog//"
+        "ytcp-icon-button[@id='copy-button']",
+    )
+    if not copy_buttons:
+        raise TimeoutException("The generated collaborator link could not be copied.")
+    driver.execute_script("arguments[0].click()", copy_buttons[-1])
+
+    close_buttons = _visible_elements(
+        driver,
+        "//ytcp-video-collaborator-invite-link-dialog//"
+        "ytcp-icon-button[@id='close-button']",
+    )
+    if not close_buttons:
+        raise TimeoutException("The collaborator link dialog could not be closed.")
+    driver.execute_script("arguments[0].click()", close_buttons[-1])
+    wait.until(
+        EC.invisibility_of_element_located(
+            (By.CSS_SELECTOR, "ytcp-video-collaborator-invite-link-dialog")
+        )
+    )
+
+    save_button = wait.until(
+        lambda current: next(
+            (
+                button
+                for button in _visible_elements(
+                    current,
+                    "//button[normalize-space(.)='Save']",
+                )
+                if button.is_enabled()
+            ),
+            False,
+        )
+    )
+    save_button.click()
+    wait.until(EC.invisibility_of_element(save_button))
+    wait.until(
+        lambda current: bool(
+            _visible_elements(
+                current,
+                "//button[normalize-space(.)='Manage collaborators']",
+            )
+        )
+    )
+    return {
+        "video_id": video_id,
+        "invite_url": invite_url,
+        "recipient_channel_id": recipient_channel_id,
+    }
+
+
+def _accept_collaborator_invite(
+    driver: webdriver.Chrome,
+    invite: dict[str, str],
+    timeout_seconds: int,
+) -> None:
+    wait = WebDriverWait(driver, timeout_seconds)
+    invite_url = urlsplit(invite["invite_url"])
+    query = [
+        (key, value)
+        for key, value in parse_qsl(invite_url.query, keep_blank_values=True)
+        if key != "v"
+    ]
+    query.append(("v", invite["video_id"]))
+    driver.get(urlunsplit(invite_url._replace(query=urlencode(query))))
+
+    def invite_for_expected_video(current):
+        if (
+            f"/channel/{invite['recipient_channel_id']}/" not in current.current_url
+            or f"v={quote(invite['video_id'])}" not in current.current_url
+        ):
+            return False
+        return "invited to collaborate" in current.find_element(
+            By.TAG_NAME, "body"
+        ).text.casefold()
+
+    wait.until(invite_for_expected_video)
+    accept_button = wait.until(
+        EC.element_to_be_clickable(
+            (By.XPATH, "//button[normalize-space(.)='Accept']")
+        )
+    )
+    accept_button.click()
+    WebDriverWait(driver, max(timeout_seconds, 120)).until(
+        EC.invisibility_of_element_located(
+            (By.CSS_SELECTOR, "ytcp-collaboration-acceptance-dialog")
+        )
+    )
+
+
+def invite_collaborators(
+    driver: webdriver.Chrome,
+    video_ids: list[str],
+    before_accept: Callable[[list[dict[str, str]]], None],
+    timeout_seconds: int = 30,
+) -> list[dict[str, str]]:
+    """Create collaborator invite links, pause for a channel switch, then accept."""
+    if not video_ids:
+        raise ValueError("Provide at least one YouTube video ID.")
+    if len(set(video_ids)) != len(video_ids):
+        raise ValueError("A YouTube video ID can only be processed once.")
+    for video_id in video_ids:
+        if not _VIDEO_ID_PATTERN.fullmatch(video_id):
+            raise ValueError(f"Invalid YouTube video ID: {video_id}")
+
+    invites = []
+    failures = []
+    for video_id in video_ids:
+        try:
+            invite = _invite_link_for_video(driver, video_id, timeout_seconds)
+            invites.append(invite)
+            print(
+                f"Created collaborator invite for {video_id}: "
+                f"{invite['invite_url']}"
+            )
+        except Exception as exc:
+            failures.append(f"{video_id}: {exc}")
+            print(f"Could not create collaborator invite for {video_id}: {exc}")
+            traceback.print_exc()
+
+    if not invites:
+        raise RuntimeError(
+            "Could not create any collaborator invites. " + "; ".join(failures)
+        )
+    if failures:
+        raise RuntimeError(
+            "Not all collaborator invites were created; staying on the owner "
+            "channel. " + "; ".join(failures)
+        )
+
+    print(
+        f"Created and saved {len(invites)} invite link(s). "
+        "Switch Studio to the invited channel before continuing."
+    )
+    before_accept(invites)
+
+    # The copied URL is shared by the channel pair; v selects the matching invite.
+    for invite in invites:
+        try:
+            _accept_collaborator_invite(driver, invite, timeout_seconds)
+            print(f"Accepted collaborator invite for {invite['video_id']}.")
+        except Exception as exc:
+            failures.append(f"{invite['video_id']}: {exc}")
+            print(
+                f"Could not accept collaborator invite for "
+                f"{invite['video_id']}: {exc}"
+            )
+    if failures:
+        raise RuntimeError(
+            f"Collaborator invite processing failed for {len(failures)} video(s): "
+            + "; ".join(failures)
+        )
+    return invites
 
 
 def _ensure_checkbox_checked(wait, checkbox, label_text: str) -> None:

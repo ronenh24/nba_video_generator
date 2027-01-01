@@ -224,9 +224,15 @@ def upload_videos(
     ffmpeg_path: str | None = None,
     dispute_claims: bool = False,
     before_first_dispute: Callable[[], None] | None = None,
+    invite_collaborators: bool = False,
+    before_collaborator_accept: Callable[[list[dict[str, str]]], None] | None = None,
 ) -> int:
     """Upload MP4s from a folder, with optional descriptions and thumbnails."""
     _configure_console_encoding()
+    if invite_collaborators and before_collaborator_accept is None:
+        raise ValueError(
+            "A channel-confirmation callback is required when inviting collaborators."
+        )
     video_dir = Path(video_directory).expanduser().resolve(strict=True)
     secrets_path = Path(client_secrets_file).expanduser().resolve(strict=True)
     if not video_dir.is_dir():
@@ -279,6 +285,7 @@ def upload_videos(
     claim_submissions_enabled = dispute_claims
     successful_uploads = 0
     uploaded_videos_for_claims: list[tuple[Path, str]] = []
+    uploaded_video_ids_for_invites: list[str] = []
 
     print(f"Found {len(videos)} MP4 video(s).")
     for number, video in enumerate(videos, 1):
@@ -336,25 +343,39 @@ def upload_videos(
         if result.returncode in (0, EXIT_THUMBNAIL_FAILED):
             successful_uploads += 1
             print(f"Upload completed: {video.name}")
-            if claim_submissions_enabled:
-                if short_videos[video]:
-                    print(
-                        f"Skipping copyright claims and monetization for Short: "
-                        f"{video.name}"
+            if claim_submissions_enabled and short_videos[video]:
+                print(
+                    f"Skipping copyright claims and monetization for Short: "
+                    f"{video.name}"
+                )
+            needs_video_id = invite_collaborators or (
+                claim_submissions_enabled and not short_videos[video]
+            )
+            video_id_match = (
+                re.search(
+                    r"^Video ID:\s*(\S+)\s*$",
+                    (result.stdout or ""),
+                    re.MULTILINE,
+                )
+                if needs_video_id
+                else None
+            )
+            if invite_collaborators:
+                if video_id_match:
+                    uploaded_video_ids_for_invites.append(video_id_match.group(1))
+                else:
+                    failures.append(
+                        f"{video.name} (missing uploaded video ID for collaborator invite)"
+                    )
+                    print("Could not determine the uploaded video ID for an invite.")
+            if claim_submissions_enabled and not short_videos[video]:
+                if video_id_match:
+                    uploaded_videos_for_claims.append(
+                        (video, video_id_match.group(1))
                     )
                 else:
-                    video_id_match = re.search(
-                        r"^Video ID:\s*(\S+)\s*$",
-                        (result.stdout or ""),
-                        re.MULTILINE,
-                    )
-                    if video_id_match:
-                        uploaded_videos_for_claims.append(
-                            (video, video_id_match.group(1))
-                        )
-                    else:
-                        failures.append(f"{video.name} (missing uploaded video ID)")
-                        print("Could not determine the uploaded video ID.")
+                    failures.append(f"{video.name} (missing uploaded video ID)")
+                    print("Could not determine the uploaded video ID.")
             if result.returncode == EXIT_THUMBNAIL_FAILED:
                 print("Thumbnail was not set; local files were kept.")
             elif delete_uploaded:
@@ -411,9 +432,31 @@ def upload_videos(
                     failures.append(f"{video.name} (monetization: {exc})")
                     print(f"Monetization FAILED for {video.name}: {exc}")
 
+    if invite_collaborators and uploaded_video_ids_for_invites:
+        from nba_video_generator.youtube_upload_scripts.dispute_claim import (
+            invite_collaborators as create_collaborator_invites,
+            studio_session,
+        )
+
+        print("\nCreating collaborator invites for successfully uploaded videos.")
+        try:
+            if before_collaborator_accept is None:
+                raise ValueError(
+                    "A channel-confirmation callback is required when inviting collaborators."
+                )
+            with studio_session() as invite_driver:
+                create_collaborator_invites(
+                    invite_driver,
+                    uploaded_video_ids_for_invites,
+                    before_accept=before_collaborator_accept,
+                )
+        except Exception as exc:
+            failures.append(f"collaborator invites: {exc}")
+            print(f"Collaborator invite processing FAILED: {exc}")
+
     if failures:
         raise RuntimeError(
-            f"Upload or claim-dispute step failed for {len(failures)} video(s): "
+            f"Upload or post-upload step failed for {len(failures)} item(s): "
             f"{', '.join(failures)}"
         )
     print(f"\nAll {len(videos)} video(s) uploaded successfully.")

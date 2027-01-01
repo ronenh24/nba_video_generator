@@ -68,14 +68,15 @@ _PAGE = r"""<!doctype html>
     .section-note { color: var(--muted); font-size: 12px; }
     .layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(290px, .8fr); gap: 18px; align-items: start; }
     .card { background: linear-gradient(145deg, #16223a, #101827); border: 1px solid var(--line); border-radius: 16px; padding: 22px; }
-    .tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 20px; }
+    .tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 20px; }
     .tab { appearance: none; border: 1px solid var(--line); color: var(--muted); background: #10151d; border-radius: 10px; padding: 11px 8px; font: inherit; font-size: 13px; cursor: pointer; }
     .tab[aria-selected="true"] { background: #172f55; border-color: #3979d4; color: #a9ccff; }
     .form-panel[hidden] { display: none; }
     .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
     label { display: block; color: #c0cad8; font-size: 12px; font-weight: 650; margin-bottom: 6px; }
-    input, select { width: 100%; color: var(--text); background: #0d1219; border: 1px solid #303b4b; border-radius: 9px; padding: 10px 11px; font: inherit; outline: none; }
-    input:focus, select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px #438cff28; }
+    input, select, textarea { width: 100%; color: var(--text); background: #0d1219; border: 1px solid #303b4b; border-radius: 9px; padding: 10px 11px; font: inherit; outline: none; }
+    input:focus, select:focus, textarea:focus { border-color: var(--blue); box-shadow: 0 0 0 3px #438cff28; }
+    textarea { min-height: 150px; resize: vertical; }
     input[type="date"] { color-scheme: dark; }
     .hint { color: var(--muted); font-size: 11px; margin: 6px 0 0; }
     .player-row { display: grid; grid-template-columns: 1.3fr .7fr 1fr 1fr 34px; gap: 8px; align-items: end; margin-bottom: 9px; }
@@ -244,7 +245,8 @@ _PAGE = r"""<!doctype html>
           </div>
           <label class="checkbox"><input type="checkbox" name="delete_uploaded"> Delete local videos, descriptions, and thumbnails after successful uploads</label>
           <label class="checkbox"><input type="checkbox" name="dispute_claims" checked> After all uploads, dispute actionable claims and enable Watch Page ads</label>
-          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. When enabled, all videos upload first; a dedicated browser then processes each eligible video by submitting a fair-use dispute for actionable claims and enabling Watch Page ads with the content rating “None of the above.” If exactly one video uploads successfully, claim processing waits 3 minutes. Portrait or square videos up to 3 minutes are treated as Shorts and skip claims and monetization. Its YouTube session persists between upload runs. Before processing the first eligible video, a dashboard confirmation lets you switch to the intended channel. Only dispute claims when you have a good-faith legal basis. YouTube says content ratings cannot be changed after submission; use this only when the rating is accurate.</div>
+          <label class="checkbox"><input type="checkbox" name="invite_collaborators"> Invite @NBAFullPlayHighlights to collaborate on successfully uploaded videos</label>
+          <div class="safety-note">Uploads are real YouTube uploads; every MP4 is uploaded again if you rerun this workflow. The default visibility is private, and local files are kept unless you opt in to deletion. When enabled, all videos upload first; a dedicated browser then processes each eligible video by submitting a fair-use dispute for actionable claims and enabling Watch Page ads with the content rating “None of the above.” If exactly one video uploads successfully, claim processing waits 3 minutes. Portrait or square videos up to 3 minutes are treated as Shorts and skip claims and monetization. If collaborator invites are enabled, invitation links are created for every successfully uploaded video, then the dashboard asks you to switch Studio to @NBAFullPlayHighlights before accepting them. Analytics viewing remains off by default. The YouTube session persists between upload runs. Before processing claims or accepting invites, a dashboard confirmation lets you switch to the intended channel. Only dispute claims when you have a good-faith legal basis. YouTube says content ratings cannot be changed after submission; use this only when the rating is accurate.</div>
           <div class="run-row"><span class="status" id="upload-status">Ready to run</span><button class="button" type="submit">Upload videos&nbsp; →</button></div>
         </form>
       </section>
@@ -503,7 +505,7 @@ _PAGE = r"""<!doctype html>
       status.className = 'status running'; status.textContent = 'Starting…';
       logEl.textContent = 'Submitting job…';
       const payload = {operation: form.id};
-      if (form.id !== 'upload') payload.ffmpeg_path = form.querySelector('[name="ffmpeg_path"]').value.trim();
+      if (['pipeline', 'agent', 'shorts'].includes(form.id)) payload.ffmpeg_path = form.querySelector('[name="ffmpeg_path"]').value.trim();
       if (['pipeline', 'agent', 'shorts'].includes(form.id)) {
         payload.output_dir = form.querySelector('[name="output_dir"]').value.trim();
       }
@@ -518,6 +520,7 @@ _PAGE = r"""<!doctype html>
         payload.playlists = form.querySelector('[name="playlists"]').value.split(',').map(value => value.trim()).filter(Boolean);
         payload.delete_uploaded = form.querySelector('[name="delete_uploaded"]').checked;
         payload.dispute_claims = form.querySelector('[name="dispute_claims"]').checked;
+        payload.invite_collaborators = form.querySelector('[name="invite_collaborators"]').checked;
       } else {
         payload.date = form.querySelector('[name="date"]').value;
         if (form.id === 'agent') {
@@ -560,7 +563,7 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
 
     operation = payload.get("operation")
     if not isinstance(operation, str) or operation not in {
-        "pipeline", "agent", "agent_games", "shorts", "upload"
+        "pipeline", "agent", "agent_games", "shorts", "upload",
     }:
         raise ValueError("Choose a valid workflow.")
 
@@ -674,6 +677,9 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
         dispute_claims = payload.get("dispute_claims", False)
         if not isinstance(dispute_claims, bool):
             raise ValueError("Claim dispute automation must be enabled or disabled.")
+        invite_collaborators = payload.get("invite_collaborators", False)
+        if not isinstance(invite_collaborators, bool):
+            raise ValueError("Collaborator invites must be enabled or disabled.")
         validated.update({
             "folder": str(video_folder),
             "client_secrets": str(secrets_file),
@@ -681,6 +687,7 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
             "playlists": playlists,
             "delete_uploaded": delete_uploaded,
             "dispute_claims": dispute_claims,
+            "invite_collaborators": invite_collaborators,
         })
     if operation in {"pipeline", "agent", "shorts"}:
         output_dir = payload.get("output_dir", _DEFAULT_OUTPUT_DIR)
@@ -696,20 +703,33 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
     return validated
 
 
-def _wait_for_channel_confirmation(job_id: str) -> None:
+def _wait_for_channel_confirmation(
+    job_id: str,
+    for_collaborator_invites: bool = False,
+) -> None:
     event = _channel_confirmation_events[job_id]
     with _jobs_lock:
         job = _jobs[job_id]
         job["channel_confirmation_required"] = True
-        job["channel_confirmation_message"] = (
-            "A video has uploaded. Before the first claim, switch to the YouTube "
-            "channel that owns the next eligible video in the open Studio browser, "
-            "then choose Continue to submit disputes automatically. Choose Cancel "
-            "to stop claim disputes."
+        if for_collaborator_invites:
+            job["channel_confirmation_message"] = (
+                "All collaborator invite links were created and saved. Switch the "
+                "open Studio browser to NBA Full Play Highlights, then choose "
+                "Continue to accept the invites. Choose Cancel to leave them pending."
+            )
+        else:
+            job["channel_confirmation_message"] = (
+                "A video has uploaded. Before the first claim, switch to the YouTube "
+                "channel that owns the next eligible video in the open Studio browser, "
+                "then choose Continue to submit disputes automatically. Choose Cancel "
+                "to stop claim disputes."
+            )
+    if for_collaborator_invites:
+        print("Waiting for channel confirmation before accepting collaborator invites.")
+    else:
+        print(
+            "Waiting for channel selection confirmation before filing the first claim."
         )
-    print(
-        "Waiting for channel selection confirmation before filing the first claim."
-    )
     if not event.wait(timeout=900):
         with _jobs_lock:
             job["channel_confirmation_required"] = False
@@ -721,8 +741,24 @@ def _wait_for_channel_confirmation(job_id: str) -> None:
         _jobs[job_id]["channel_confirmation_required"] = False
         _jobs[job_id]["channel_confirmation_message"] = None
     if not confirmed:
+        if for_collaborator_invites:
+            raise RuntimeError(
+                "Collaborator invites were cancelled before acceptance."
+            )
         raise RuntimeError("Claim disputes were cancelled before the first submission.")
-    print("Channel selection confirmed; automatic claim disputes will continue.")
+    if for_collaborator_invites:
+        print("Invited channel confirmed; collaborator invites will be accepted.")
+    else:
+        print("Channel selection confirmed; automatic claim disputes will continue.")
+
+
+def _wait_for_collaborator_acceptance(
+    job_id: str,
+    invites: list[dict[str, str]],
+) -> None:
+    with _jobs_lock:
+        _jobs[job_id]["result"] = invites
+    _wait_for_channel_confirmation(job_id, for_collaborator_invites=True)
 
 
 class _JobLogWriter:
@@ -802,6 +838,11 @@ def _run_job(job_id: str, payload: dict[str, Any]) -> None:
                     ffmpeg_path=payload.get("ffmpeg_path"),
                     dispute_claims=payload["dispute_claims"],
                     before_first_dispute=lambda: _wait_for_channel_confirmation(job_id),
+                    invite_collaborators=payload["invite_collaborators"],
+                    before_collaborator_accept=lambda invites: _wait_for_collaborator_acceptance(
+                        job_id,
+                        invites,
+                    ),
                 )
             print(f"\nWorkflow completed. Result: {result!r}")
         status = "succeeded"
