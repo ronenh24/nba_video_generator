@@ -1,6 +1,7 @@
 """Browser automation for disputing YouTube Content ID claims."""
 
 import re
+import time
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -199,11 +200,11 @@ def _accept_collaborator_invite(
         )
     )
     accept_button.click()
-    WebDriverWait(driver, max(timeout_seconds, 120)).until(
-        EC.invisibility_of_element_located(
-            (By.CSS_SELECTOR, "ytcp-collaboration-acceptance-dialog")
-        )
+    invite_dialog_closed = EC.invisibility_of_element_located(
+        (By.CSS_SELECTOR, "ytcp-collaboration-acceptance-dialog")
     )
+    while not invite_dialog_closed(driver):
+        time.sleep(0.5)
 
 
 def invite_collaborators(
